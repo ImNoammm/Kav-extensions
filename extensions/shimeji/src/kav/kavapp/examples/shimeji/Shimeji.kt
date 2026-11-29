@@ -56,6 +56,7 @@ class Shimeji : KavExtension {
         if (s.optString("where", "all") == "home" && tab.isNotEmpty() && tab != "directions") return null
         val height = when (s.optString("size", "medium")) { "small" -> 24f; "large" -> 40f; else -> 32f }
         world.naps = s.optBoolean("naps", true)
+        world.lively = s.optBoolean("lively", false)
         return Buddy(c, kav, world, height)
     }
 }
