@@ -50,6 +50,9 @@ class World(private val random: Random = Random.Default) {
     var u = 1f
     var dp = 1f
     var naps = true
+    // Full of energy (a setting): it hardly stands still, and what it does next is a surprise: a run, a dash to a side
+    // to climb it, a hop, a twirl or a heart, each now and then.
+    var lively = false
     // The view that moves the bus; another one still on the screen for a moment only draws it.
     var owner: Any? = null
 
@@ -96,6 +99,8 @@ class World(private val random: Random = Random.Default) {
     private var bounces = 0
     private var target: Ledge? = null
     private var decided: Ledge? = null
+    // Running: a walk at more than twice the pace, legs going faster. Only while it walks.
+    private var dash = false
 
     // From one place to another (a step from an edge onto a ledge), the drawing eases from the last pose for a moment.
     var turnAt = Long.MIN_VALUE / 2; private set
@@ -167,6 +172,7 @@ class World(private val random: Random = Random.Default) {
 
     private fun set(act: Act, now: Long, forMs: Long) {
         this.act = act
+        if (act != Act.WALK) dash = false
         since = now
         until = if (forMs == Long.MAX_VALUE) Long.MAX_VALUE else now + forMs
     }
@@ -241,8 +247,12 @@ class World(private val random: Random = Random.Default) {
         val r = if (on == On.LEDGE) ledge!!.r - 0.5f * half else width - half
         when (act) {
             Act.WALK -> {
-                x += facing * walk * dt
-                stride += dt * 9f
+                // Full of energy, a walk may change on a whim: it breaks into a run, slows down, or turns around.
+                if (lively && random.nextFloat() < dt * 0.3f) {
+                    if (random.nextFloat() < 0.65f) dash = !dash else facing = -facing
+                }
+                x += facing * walk * dt * (if (dash) 2.3f else 1f)
+                stride += dt * (if (dash) 16f else 9f)
                 if (x <= l || x >= r) {
                     x = x.coerceIn(l, max(l, r))
                     end(now, if (x <= l) -1 else 1)
@@ -257,11 +267,12 @@ class World(private val random: Random = Random.Default) {
             }
             Act.CROUCH -> if (now > until) jump(now)
             Act.LAND -> if (now > until) {
-                if (fastest > 2600 * dp || bounces >= 2) set(Act.DIZZY, now, 1_800) else set(Act.LOOK, now, ms(1_200, 2_500))
+                if (fastest > 2600 * dp || bounces >= 2) set(Act.DIZZY, now, 1_800)
+                else set(Act.LOOK, now, if (lively) ms(400, 1_000) else ms(1_200, 2_500))
                 fastest = 0f; bounces = 0
             }
             Act.NAP -> if (now > until) { lastPoke = now; set(Act.LOOK, now, 2_000) }
-            Act.HOP -> if (now > until) { flip = false; set(Act.LOOK, now, 1_500) }
+            Act.HOP -> if (now > until) { flip = false; set(Act.LOOK, now, if (lively) ms(300, 900) else 1_500) }
             else -> if (now > until) rest(now)
         }
     }
@@ -274,7 +285,7 @@ class World(private val random: Random = Random.Default) {
             val e = ledge!!
             if (side < 0) e.l <= 2 * half else e.r >= width - 2 * half
         }
-        if (wall && p < 0.55f) {
+        if (wall && p < (if (lively) 0.8f else 0.55f)) {
             val y0 = (if (on == On.FLOOR) floor else ledge!!.y) - half
             to(if (side < 0) On.LEFT else On.RIGHT, Act.WALK, now, ms(4_000, 9_000))
             ledge = null
@@ -299,6 +310,7 @@ class World(private val random: Random = Random.Default) {
         // On the floor inside a card that reaches down to it (the tab bar), it hops up onto it rather than stand over
         // what is on it.
         val inside = if (on == On.FLOOR) ledges.firstOrNull { x in it.l..it.r && floor - it.y in 0f..72 * dp } else null
+        if (lively && inside == null && !(naps && act == Act.SIT && now - lastPoke > 60_000)) { surprise(now); return }
         val reach = inside ?: if (p < 0.2f) reachable() else null
         when {
             naps && act == Act.SIT && now - lastPoke > 60_000 && p < 0.7f -> set(Act.NAP, now, ms(12_000, 25_000))
@@ -310,6 +322,53 @@ class World(private val random: Random = Random.Default) {
             }
             p < 0.75f -> set(Act.LOOK, now, ms(2_000, 5_000))
             else -> set(Act.SIT, now, ms(3_000, 7_000))
+        }
+    }
+
+    // What it does next when it's full of energy: a short pause at most, then one of many things, each by chance, so
+    // it's never the same twice in a row for long. It still sits now and then, so it can nap when naps are on.
+    private fun surprise(now: Long) {
+        val reach = if (random.nextFloat() < 0.3f) reachable() else null
+        if (reach != null) { target = reach; facing = if (reach.l + reach.r > 2 * x) 1 else -1; set(Act.CROUCH, now, 220); return }
+        val p = random.nextFloat()
+        lookAt = 0f
+        when {
+            // A walk, either way.
+            p < 0.3f -> {
+                if (random.nextFloat() < 0.5f) facing = -facing
+                set(Act.WALK, now, ms(1_500, 5_000))
+            }
+            // A run.
+            p < 0.45f -> {
+                if (random.nextFloat() < 0.5f) facing = -facing
+                set(Act.WALK, now, ms(800, 2_500))
+                dash = true
+            }
+            // A dash to the nearer side, to climb it (and maybe on up to the top, upside down).
+            p < 0.55f -> {
+                facing = if (x < width / 2) -1 else 1
+                set(Act.WALK, now, 10_000)
+                dash = true
+            }
+            // A hop where it stands, sometimes with a heart.
+            p < 0.67f -> {
+                if (random.nextFloat() < 0.4f) heartAt = now
+                set(Act.HOP, now, HOP_MS)
+            }
+            // A twirl: a flip through a high hop.
+            p < 0.77f -> {
+                flip = true
+                set(Act.HOP, now, 900)
+            }
+            // A heart, just because.
+            p < 0.87f -> {
+                heartAt = now
+                set(Act.LOOK, now, ms(600, 1_200))
+            }
+            // A quick look around.
+            p < 0.95f -> set(Act.LOOK, now, ms(500, 1_500))
+            // A short sit.
+            else -> set(Act.SIT, now, ms(1_500, 3_000))
         }
     }
 
@@ -379,9 +438,11 @@ class World(private val random: Random = Random.Default) {
                 if (random.nextFloat() < dt * 0.8f) lookAt = random.nextFloat() * 2f - 1f
                 if (now > until) {
                     val p = random.nextFloat()
-                    if (p < 0.12f) fall(now)
+                    // Full of energy, it holds on to the side longer, climbing up and down it either way.
+                    if (p < (if (lively) 0.05f else 0.12f)) fall(now)
                     else {
-                        if (p > 0.85f) facing = -facing
+                        if (lively) facing = if (random.nextFloat() < 0.5f) -1 else 1
+                        else if (p > 0.85f) facing = -facing
                         if (y <= top + u) facing = 1
                         if (y >= bottom - u) facing = -1
                         set(Act.WALK, now, ms(4_000, 9_000))
@@ -406,7 +467,8 @@ class World(private val random: Random = Random.Default) {
                 } else if (now > until) set(Act.STAND, now, ms(2_000, 4_000))
             }
             Act.STAND -> if (now > until) {
-                if (random.nextFloat() < 0.3f) fall(now)
+                // Full of energy, it hangs on longer, crawling about upside down.
+                if (random.nextFloat() < (if (lively) 0.12f else 0.3f)) fall(now)
                 else {
                     if (random.nextFloat() < 0.4f) facing = -facing
                     set(Act.WALK, now, ms(2_000, 5_000))
