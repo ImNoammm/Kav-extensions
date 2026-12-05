@@ -30,6 +30,7 @@
         { "value": "all", "label": { "en": "Every tab", "he": "בכל הלשוניות" } },
         { "value": "home", "label": { "en": "Home only", "he": "רק בבית" } }
       ] },
-    { "key": "naps", "type": "toggle", "label": { "en": "Naps when left alone", "he": "נרדם כשלא נוגעים בו" }, "default": true }
+    { "key": "naps", "type": "toggle", "label": { "en": "Naps when left alone", "he": "נרדם כשלא נוגעים בו" }, "default": true },
+    { "key": "lively", "type": "toggle", "label": { "en": "Full of energy", "he": "מלא אנרגיה" }, "default": false }
   ]
 }
