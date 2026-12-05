@@ -13,8 +13,9 @@ import kotlin.random.Random
 
 // A box of one of Kav's screen pieces (Kav.capture), in the overlay's pixels, its kind ("card", "button", "field",
 // "text" or "image"), and whether its top edge can be seen (edge()): a card draws its own background, but a button
-// may be see-through, over a map.
-class Box(val l: Float, val t: Float, val r: Float, val b: Float, val kind: String, val seen: Boolean = true)
+// may be see-through, over a map. cut: its top is cut off by what holds it (a list's edge, where it slides under a
+// title), so the box's top is no edge anyone sees. Only a Kav that says so (a piece's "cut") gives it.
+class Box(val l: Float, val t: Float, val r: Float, val b: Float, val kind: String, val seen: Boolean = true, val cut: Boolean = false)
 
 // Whether the top edge of the box from l to r at t shows on the screen's picture (px: its color at a point, width ×
 // height): at most points along it, the color a little above differs from the color a little below.
@@ -31,8 +32,27 @@ fun edge(l: Float, t: Float, r: Float, dp: Float, width: Int, height: Int, px: (
     return differ >= 8
 }
 
-// Where the bus can stand on a piece: its top edge, from l to r, at y.
-class Ledge(val l: Float, val r: Float, val y: Float)
+// Where the bus can stand on a piece: its top edge, from l to r, at y; box: the piece (one may give several ledges,
+// cut where something stands above it).
+class Ledge(val l: Float, val r: Float, val y: Float, val box: Box? = null)
+
+// What pictures said of each wide button and field (by a key of its place and size, so the same one scrolled is
+// looked at once): whether its top edge shows. One that didn't show is looked at again in later pictures, up to three
+// looks in all: a picture taken while a page fades in or moves can miss an edge that shows. Kept for all the views, so
+// a tab changed back to is known at once.
+class Looks {
+    private val said = HashMap<String, Boolean>()
+    private val looks = HashMap<String, Int>()
+
+    fun shows(key: String) = said[key] == true
+    fun wanted(key: String) = said[key] != true && (looks[key] ?: 0) < 3
+
+    fun saw(key: String, shows: Boolean) {
+        if (said.size > 400) { said.clear(); looks.clear() }
+        said[key] = shows
+        looks[key] = (looks[key] ?: 0) + 1
+    }
+}
 
 // Where the bus is: on the screen's bottom edge, on a ledge, on the left or right edge, upside down on the top edge,
 // in the air, or in the rider's hand.
@@ -51,8 +71,9 @@ class World(private val random: Random = Random.Default) {
     var dp = 1f
     var naps = true
     // Full of energy (a setting): it hardly stands still, and what it does next is a surprise: a run, a dash to a side
-    // to climb it, a hop, a twirl or a heart, each now and then.
+    // to climb it, a hop, a twirl or a heart, each now and then. Turned off, a run stops at once.
     var lively = false
+        set(on) { field = on; if (!on) dash = false }
     // The view that moves the bus; another one still on the screen for a moment only draws it.
     var owner: Any? = null
 
@@ -99,7 +120,7 @@ class World(private val random: Random = Random.Default) {
     private var bounces = 0
     private var target: Ledge? = null
     private var decided: Ledge? = null
-    // Running: a walk at more than twice the pace, legs going faster. Only while it walks.
+    // Running: a walk at more than twice the pace, legs going faster. Only for the walk it was started with.
     private var dash = false
 
     // From one place to another (a step from an edge onto a ledge), the drawing eases from the last pose for a moment.
@@ -132,10 +153,11 @@ class World(private val random: Random = Random.Default) {
         }
     }
 
-    // Where its feet are and how it is turned (radians), as it is now, for the drawing and for a touch.
+    // Where its feet are and how it is turned (radians), as it is now, for the drawing and for a touch. On a side its
+    // wheels keep clear of the screen's edge, so none is cut by it.
     fun feetX(): Float = when (on) {
-        On.LEFT -> 0f
-        On.RIGHT -> width
+        On.LEFT -> 2 * u
+        On.RIGHT -> width - 2 * u
         On.AIR, On.HAND -> x - sin(angle) * tall
         else -> x
     }
@@ -152,6 +174,20 @@ class World(private val random: Random = Random.Default) {
         On.AIR -> angle
         On.HAND -> sway
         else -> 0f
+    }
+
+    // What a bus standing still shows, as one number: it is drawn again only when this changes (a blink, a look to the
+    // side, a turn, a step). Moving, it is drawn on every frame anyway.
+    fun still(now: Long): Long {
+        var k = act.ordinal.toLong()
+        k = k * 31 + on.ordinal
+        k = k * 31 + facing
+        k = k * 31 + Math.round(lookAt * 8)
+        k = k * 31 + if (blinkAt - now in 0 until 140) 1 else 0
+        k = k * 31 + if (flip) 1 else 0
+        k = k * 1_000_003 + Math.round(x)
+        k = k * 1_000_003 + Math.round(y)
+        return k
     }
 
     fun middleX(): Float = feetX() + sin(turn()) * tall
@@ -172,51 +208,83 @@ class World(private val random: Random = Random.Default) {
 
     private fun set(act: Act, now: Long, forMs: Long) {
         this.act = act
-        if (act != Act.WALK) dash = false
+        dash = false
         since = now
         until = if (forMs == Long.MAX_VALUE) Long.MAX_VALUE else now + forMs
     }
 
     private fun ms(from: Long, to: Long) = from + (random.nextFloat() * (to - from)).toLong()
 
+    // The tab changed (Kav made the view again for another tab): the pieces still given for a moment are the page
+    // left, as it fades out; the next ones are another page's, where a card of the same width is no card scrolled.
+    private var pageAt = Long.MIN_VALUE / 2
+    private var pageLeft: List<Box> = emptyList()
+    private var pageCameAt = Long.MAX_VALUE
+    private var lastBoxes: List<Box> = emptyList()
+    val pageTurnedAt get() = pageAt
+
+    fun page(now: Long) {
+        pageAt = now
+        pageLeft = lastBoxes
+        pageCameAt = Long.MAX_VALUE
+    }
+
     // Kav's screen changed: its pieces' boxes as they are now, made into ledges (ledges()). On a ledge, the bus stays on
     // the same piece where it went (the screen scrolled), else it loses its footing and falls.
     fun pieces(boxes: List<Box>, now: Long) {
         ledges = ledges(boxes)
+        // After a tab change, from the first pieces that aren't the page left until a moment after: only a ledge right
+        // where it stands keeps it there; else it falls, as anything would with the page gone from under it.
+        if (now - pageAt < PAGE_MS && pageCameAt == Long.MAX_VALUE && !alike(boxes, pageLeft)) pageCameAt = now
+        val turning = now - pageAt < PAGE_MS && (pageCameAt == Long.MAX_VALUE || now - pageCameAt < CAME_MS)
+        lastBoxes = boxes
         val was = ledge ?: return
         if (on != On.LEDGE) { ledge = null; return }
-        // Followed when the screen scrolls, but not to a far one alike (a row of the same width): then the piece it
-        // stood on is gone, and it falls.
-        val same = ledges.filter { abs(it.l - was.l) <= 3 * dp && abs(it.r - was.r) <= 3 * dp && abs(it.y - was.y) <= height / 4 }
-            .minByOrNull { abs(it.y - was.y) }
-            ?: ledges.filter { x >= it.l && x <= it.r && abs(it.y - was.y) <= 2 * dp }.minByOrNull { abs(it.y - was.y) }
-        if (same == null || same.y < ceiling + 2 * tall) { fall(now, startled = true); return }
+        val here = ledges.filter { x >= it.l && x <= it.r && abs(it.y - was.y) <= 2 * dp }.minByOrNull { abs(it.y - was.y) }
+        // Followed when the screen scrolls: its own piece is the one of the same kind and width nearest to where it was,
+        // ledge or not, but not a far one alike (a row of the same width): then the piece it stood on is gone, and it
+        // falls. Where its own piece is still there but no ledge under it (slid under a title, or under a button), it
+        // falls too, rather than be moved to the next piece alike. A piece cut at its top has its top at the cut, not its
+        // own: how far its bottom moved says if it is the one (a card coming in from above in a fast fling is not).
+        val wb = was.box
+        fun moved(b: Box) = if (b.cut) abs(b.b - wb!!.b) else abs(b.t - was.y)
+        val mine = if (turning || wb == null) null else boxes.filter {
+            it.kind == wb.kind && abs(it.l - wb.l) <= 3 * dp && abs(it.r - wb.r) <= 3 * dp && moved(it) <= height / 4
+        }.minByOrNull { moved(it) }
+        val same = if (turning || mine == null) here else ledges.firstOrNull { it.box === mine && x >= it.l && x <= it.r }
+        if (same == null || same.y < ceiling + 2 * tall) { fall(now, startled = !turning); return }
         ledge = same
         y = same.y
         x = x.coerceIn(same.l + 6 * u, max(same.l + 6 * u, same.r - 6 * u))
     }
 
     // The ledges on Kav's screen: the top of each card, and of a wide button or field, wide enough for the bus, with
-    // room above it (no other piece within 6 dp over it: cut out where one is), not too near the top, nor on the floor.
-    // Boxes come in the order Kav draws them: one drawn before a card that reaches down into it is behind it (a list
-    // under the tab bar's glass), and takes no room from it.
+    // room above it, not too near the top, nor on the floor. Room: no button or field within the bus's own height over
+    // it, which the bus would stand in front of and take the taps of, nor any other piece within 6 dp; cut out where one
+    // is. A top cut by its list is none. Boxes come in the order Kav draws them: one drawn before a card that reaches
+    // down into it is behind it (a list under the tab bar's glass), and takes no room from it; nor does any drawn before
+    // a bar along the bottom (the tab bar): the list it floats over goes on behind it, and a row passing just above it
+    // would take the bar's ledge away for a frame.
     fun ledges(boxes: List<Box>): List<Ledge> {
         val out = ArrayList<Ledge>()
         for ((i, b) in boxes.withIndex()) {
             val w = b.r - b.l
             val card = b.kind == "card"
-            if (!card && b.kind != "button" && b.kind != "field" || !b.seen) continue
+            if (!card && b.kind != "button" && b.kind != "field" || !b.seen || b.cut) continue
             if (b.b - b.t < 16 * u || w < if (card) 2.2f * half else 6 * half) continue
             if (b.t < ceiling + 2 * tall || b.t > floor - 4 * dp) continue
+            val bar = card && b.b >= floor - 16 * dp
             var parts = listOf(max(0f, b.l) to min(width, b.r))
             for ((k, o) in boxes.withIndex()) {
-                if (k == i || o.b <= b.t - 6 * dp || o.t >= b.t - 1 || o.r <= b.l || o.l >= b.r) continue
+                if (k < i && bar) continue
+                val control = o.kind == "button" || o.kind == "field"
+                if (k == i || o.b <= b.t - (if (control) 2 * tall else 6 * dp) || o.t >= b.t - 1 || o.r <= b.l || o.l >= b.r) continue
                 if (k < i && card && o.b > b.t + 6 * dp) continue
                 parts = parts.flatMap { (l, r) ->
                     if (o.r <= l || o.l >= r) listOf(l to r) else listOfNotNull(if (o.l > l) l to o.l else null, if (o.r < r) o.r to r else null)
                 }
             }
-            for ((l, r) in parts) if (r - l >= 2.2f * half) out += Ledge(l, r, b.t)
+            for ((l, r) in parts) if (r - l >= 2.2f * half) out += Ledge(l, r, b.t, b)
         }
         return out
     }
@@ -353,12 +421,14 @@ class World(private val random: Random = Random.Default) {
             // A hop where it stands, sometimes with a heart.
             p < 0.67f -> {
                 if (random.nextFloat() < 0.4f) heartAt = now
+                flip = false
                 set(Act.HOP, now, HOP_MS)
             }
-            // A twirl: a flip through a high hop.
+            // A twirl: a flip through a high hop, where it has room for one: under the top edge, clear of the sides.
+            // Else a hop.
             p < 0.77f -> {
-                flip = true
-                set(Act.HOP, now, 900)
+                flip = y - ceiling > 82 * u && x > 26 * u && x < width - 26 * u
+                set(Act.HOP, now, if (flip) 900 else HOP_MS)
             }
             // A heart, just because.
             p < 0.87f -> {
@@ -438,11 +508,11 @@ class World(private val random: Random = Random.Default) {
                 if (random.nextFloat() < dt * 0.8f) lookAt = random.nextFloat() * 2f - 1f
                 if (now > until) {
                     val p = random.nextFloat()
-                    // Full of energy, it holds on to the side longer, climbing up and down it either way.
+                    // Full of energy, it holds on to the side longer. Its way along it is kept, as ever: picked afresh at
+                    // each pause, it went up and down near where it began and stayed by one side for minutes.
                     if (p < (if (lively) 0.05f else 0.12f)) fall(now)
                     else {
-                        if (lively) facing = if (random.nextFloat() < 0.5f) -1 else 1
-                        else if (p > 0.85f) facing = -facing
+                        if (p > 0.85f) facing = -facing
                         if (y <= top + u) facing = 1
                         if (y >= bottom - u) facing = -1
                         set(Act.WALK, now, ms(4_000, 9_000))
@@ -626,8 +696,17 @@ class World(private val random: Random = Random.Default) {
         return (if (flip) 40 else 16) * u * 4 * t * (1 - t)
     }
 
+    // Two lists of boxes the same, to a pixel.
+    private fun alike(a: List<Box>, b: List<Box>) = a.size == b.size && a.indices.all { k ->
+        val p = a[k]; val q = b[k]
+        p.kind == q.kind && abs(p.l - q.l) <= 1 && abs(p.t - q.t) <= 1 && abs(p.r - q.r) <= 1 && abs(p.b - q.b) <= 1
+    }
+
     companion object {
         const val HOP_MS = 600L
         const val TURN_MS = 180L
+        // After a tab change: at most this long for the new page's pieces to come, and this long after they came.
+        const val PAGE_MS = 2_000L
+        const val CAME_MS = 300L
     }
 }

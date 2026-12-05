@@ -8,11 +8,13 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
+import android.widget.FrameLayout
 import org.json.JSONArray
 import org.json.JSONObject
 import kav.kavapp.api.Kav
@@ -31,15 +33,21 @@ import kotlin.math.sin
 // flies, tumbles, bounces off the sides and lands (a hard landing leaves it dizzy). The brain and the physics are in
 // World.kt; this file is the view that draws it, drawn with Android's own Canvas in Kav's colors.
 //
-// It is one view over the whole screen (the part "screen.overlay"). It takes only a touch that starts on the bus, so
-// everywhere else Kav works as if it weren't there. Where Kav's cards are it learns from Kav.capture: only the pieces'
-// boxes are used, and of the picture only a few points along each box's top, to tell an edge that shows from a
-// see-through button; then the picture is let go. It asks again after the rider touches the screen (the screen may
-// scroll or change) and every second and a half. Kav makes the view again when the tab changes; what the bus is
-// doing is kept in the World, and the next view carries on from there.
+// It is one view over the whole screen (the part "screen.overlay") that draws nothing itself: the bus and its shadow
+// are two small views in it, moved to where they are, so drawing them again redraws only that much of Kav's screen,
+// and only when what they show changes. It takes only a touch that starts on the bus, so everywhere else Kav works as
+// if it weren't there. Where Kav's cards are it learns from Kav.pieces, the pieces' boxes without a picture: twice a
+// second, and on each frame for a moment after the rider touches the screen, so on a card that scrolls the bus is
+// where Kav draws the card. Of a picture (Kav.capture) only a few points along a button's top are looked at, to tell
+// an edge that shows from a see-through button, once for each button (up to three times for one whose edge didn't
+// show) and only while the screen is still; then the picture is let go. A Kav without Kav.pieces (5.2.5 and older)
+// gets the boxes from Kav.capture, as before. Kav makes the view again when the tab changes; what the bus is doing is
+// kept in the World, and the next view carries on, on the new page as soon as its pieces come (World.page).
 class Shimeji : KavExtension {
     private lateinit var kav: Kav
     private val world = World()
+    private val looks = Looks()
+    private var shownTab: String? = null
 
     override fun start(kav: Kav) {
         this.kav = kav
@@ -51,19 +59,20 @@ class Shimeji : KavExtension {
     private fun show() = kav.part("screen.overlay", "after") { context, about -> buddy(context, JSONObject(about).optString("tab")) }
 
     private fun buddy(c: Context, tab: String): View? {
+        if (tab != shownTab) { if (shownTab != null) world.page(SystemClock.uptimeMillis()); shownTab = tab }
         val s = JSONObject(kav.settings())
         // Home is Kav's first tab, "directions". A Kav that doesn't say which tab shows has it everywhere.
         if (s.optString("where", "all") == "home" && tab.isNotEmpty() && tab != "directions") return null
         val height = when (s.optString("size", "medium")) { "small" -> 24f; "large" -> 40f; else -> 32f }
         world.naps = s.optBoolean("naps", true)
         world.lively = s.optBoolean("lively", false)
-        return Buddy(c, kav, world, height)
+        return Buddy(c, kav, world, looks, height)
     }
 }
 
 private class Look(val body: Int, val ink: Int, val soft: Int)
 
-private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float) : View(c) {
+private class Buddy(c: Context, val kav: Kav, val world: World, val looks: Looks, heightDp: Float) : FrameLayout(c) {
     private val density = resources.displayMetrics.density
     // The bus's height; everything it draws is measured in u, a 32nd of it.
     private val u = heightDp * density / 32f
@@ -74,13 +83,35 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
     private val path = Path()
     private val slop = ViewConfiguration.get(c).scaledTouchSlop
     private var look = colors()
+    private var colorsAt = 0L
     private var frameAt = 0L
     private var running = false
 
-    // Kav's pieces: asked for now and then, and often for a moment after a touch elsewhere.
+    // Kav's pieces: asked for now and then, and on each frame for a moment after a touch elsewhere (a tab changed is
+    // one) and while the card under the bus moves (movedAt). hasPieces: whether this Kav has Kav.pieces (null until
+    // asked). Buttons are looked at in a picture (looks, by their place and size); unseen: one on the screen is wanted.
     private var asking = false
     private var askedAt = 0L
-    private var touchedAt = Long.MIN_VALUE / 2
+    private var capturedAt = Long.MIN_VALUE / 2
+    private var touchedAt = world.pageTurnedAt
+    private var movedAt = Long.MIN_VALUE / 2
+    private var hasPieces: Boolean? = null
+    private var unseen = false
+
+    // The bus and its shadow, each a small view moved to where it is; reach: half the bus's view, room for all it draws
+    // about its feet (a flip at the top of a hop, what floats over its head).
+    private val reach = 100 * u
+    private val shadeW = 36 * u
+    private val bus = Part(c) { v, canvas -> drawBody(v, canvas) }
+    private val shade = Part(c) { v, canvas -> drawShade(v, canvas) }
+    // Its pose for the frame being drawn (pose()), and what the bus last drawn showed (World.still).
+    private var posedAt = Long.MIN_VALUE
+    private var poseX = 0f
+    private var poseY = 0f
+    private var poseA = 0f
+    private var poseUp = 0f
+    private var drawn = Long.MIN_VALUE
+    private var drawnAt = 0L
 
     // A touch on the bus: where it went down, whether the bus is in the hand yet, and the finger's speed.
     private var downAt = 0L
@@ -92,10 +123,21 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
 
     init {
         // One view over the whole screen: nothing for a screen reader to find in it.
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         world.u = u
         world.dp = density
+        // From the top left corner whatever the screen's direction: each is placed by its translation.
+        val side = (2 * reach).toInt()
+        addView(shade, LayoutParams((2 * shadeW).toInt(), (16 * u).toInt(), Gravity.LEFT or Gravity.TOP))
+        addView(bus, LayoutParams(side, side, Gravity.LEFT or Gravity.TOP))
     }
+
+    // A view that draws one of them, and takes no touch (the whole view takes a touch on the bus).
+    private class Part(c: Context, val paint: (View, Canvas) -> Unit) : View(c) {
+        override fun onDraw(canvas: Canvas) = paint(this, canvas)
+    }
+
+    private fun redraw() { bus.invalidate(); shade.invalidate() }
 
     private fun colors(): Look {
         val ui = kav.ui()
@@ -167,48 +209,111 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
             val dt = min(0.05f, (now - frameAt) / 1000f)
             frameAt = now
             if (world.owner == null) world.owner = this@Buddy
+            // For a moment after a touch elsewhere the screen may move under it: a bus on a card is drawn again on each
+            // frame, which asks where the card is then (pose()).
+            val follow = following(now)
+            val rides = follow && world.on == On.LEDGE && hasPieces == true
             if (world.owner === this@Buddy) {
                 world.step(now, dt)
-                ask(now)
+                if (!rides) ask(now)
             }
-            invalidate()
             val busy = world.act == Act.WALK || world.act == Act.HOP || world.act == Act.FALL || world.act == Act.HELD ||
                 world.act == Act.LAND || world.act == Act.CROUCH || world.act == Act.DIZZY || world.on == On.TOP ||
                 now - world.turnAt < World.TURN_MS || now - world.heartAt < 900 || now - world.startledAt < 900
-            if (busy) postOnAnimation(this) else postDelayed(this, 50)
+            // Still, it is drawn again only when what it shows changes; asleep, ten times a second for its breath.
+            if (busy || rides || world.still(now) != drawn || world.act == Act.NAP && now - drawnAt >= 80) redraw()
+            if (busy || follow) postOnAnimation(this) else postDelayed(this, 50)
         }
     }
 
-    // Kav's pieces again: every 1.5 s (8 s while it naps on the floor), and up to 8 times a second for 2.5 s after the
-    // rider touched the screen elsewhere, while what is under the bus may scroll away.
+    // Whether the screen may be moving under it: for a moment after a touch elsewhere, and while its card moves.
+    private fun following(now: Long) = now - touchedAt < FOLLOW_MS || now - movedAt < FOLLOW_MS
+
+    // Kav's pieces again: twice a second (every 2 s while it naps), and up to 8 times a second for a moment after the
+    // rider touched the screen elsewhere, while what is under the bus may scroll away. A picture only for buttons not
+    // looked at yet, once the screen has been still for a moment. A Kav without Kav.pieces: each time a picture, every
+    // 1.5 s (8 s while it naps on the floor).
     private fun ask(now: Long) {
         if (asking) return
-        val every = when {
-            now - touchedAt < 2_500 -> 120L
-            world.act == Act.NAP && world.on == On.FLOOR -> 8_000L
-            else -> 1_500L
+        if (hasPieces == false) {
+            val every = when {
+                following(now) -> 120L
+                world.act == Act.NAP && world.on == On.FLOOR -> 8_000L
+                else -> 1_500L
+            }
+            if (now - askedAt >= every) { askedAt = now; capture() }
+            return
         }
-        if (now - askedAt < every) return
+        val every = when {
+            following(now) -> 120L
+            world.act == Act.NAP -> 2_000L
+            else -> 500L
+        }
+        if (now - askedAt >= every) { askedAt = now; refresh(now) }
+        if (hasPieces == true && unseen && now - touchedAt > 600 && now - movedAt > 600 && now - capturedAt > 1_500) { capturedAt = now; capture() }
+    }
+
+    // The pieces as Kav lays them out now (Kav.pieces), each button where it shows as a picture last showed it. False
+    // when this Kav has no Kav.pieces.
+    private fun refresh(now: Long): Boolean {
+        if (hasPieces == false) return false
+        val text = try { kav.pieces() } catch (older: LinkageError) { hasPieces = false; return false }
+        hasPieces = true
+        if (now - colorsAt > 1_500) { colorsAt = now; look = colors() }
+        val list = JSONArray(text)
+        // Nothing given (Kav not in front for a moment): keep what it knew.
+        if (list.length() == 0) return true
+        val boxes = ArrayList<Box>(list.length())
+        unseen = false
+        for (k in 0 until list.length()) {
+            val p = list.getJSONObject(k)
+            val x = p.getInt("x").toFloat(); val y = p.getInt("y").toFloat(); val w = p.getInt("w"); val h = p.getInt("h")
+            val kind = p.optString("kind")
+            val key = key(kind, x, w, h)
+            if (wide(kind, w, h) && looks.wanted(key)) unseen = true
+            boxes += Box(x, y, x + w, y + h, kind, kind == "card" || looks.shows(key), cutTop(p))
+        }
+        val was = world.ledge?.y
+        world.pieces(boxes, now)
+        if (was != null && world.on == On.LEDGE && world.ledge?.y != was) movedAt = now
+        return true
+    }
+
+    // Whether Kav says a piece's top is cut off by what holds it (an older Kav says nothing of it).
+    private fun cutTop(p: JSONObject): Boolean {
+        val cut = p.optJSONArray("cut") ?: return false
+        for (k in 0 until cut.length()) if (cut.optString(k) == "top") return true
+        return false
+    }
+
+    // A button or field wide and tall enough to stand on (World.ledges), and its key: the same button scrolled is
+    // looked at once.
+    private fun wide(kind: String, w: Int, h: Int) = (kind == "button" || kind == "field") && w >= 120 * u && h >= 16 * u
+    private fun key(kind: String, x: Float, w: Int, h: Int) = "$kind ${x.toInt()} $w $h"
+
+    // A picture of the screen and the pieces on it: each button's top is looked at in it, here and nowhere else. Only
+    // where it shows is a ledge: a see-through button over the map is none. With Kav.pieces, a picture of a screen that
+    // moved between the picture and its pieces (they differ from the pieces just before) says nothing: the next one is
+    // asked for once the screen is still.
+    private fun capture() {
         asking = true
-        askedAt = now
+        val before = if (hasPieces == true) runCatching { kav.pieces() }.getOrNull() else null
         kav.capture { picture, pieces ->
             asking = false
-            if (world.owner !== this) { picture?.recycle(); return@capture }
+            if (world.owner !== this || before != null && before != pieces) { picture?.recycle(); return@capture }
             look = colors()
             val list = JSONArray(pieces)
             val boxes = ArrayList<Box>(list.length())
             for (k in 0 until list.length()) {
                 val p = list.getJSONObject(k)
-                val x = p.getInt("x").toFloat(); val y = p.getInt("y").toFloat(); val r = x + p.getInt("w")
-                // Only where it shows: a see-through button over the map is no ledge. The picture is looked at here
-                // and nowhere else.
+                val x = p.getInt("x").toFloat(); val y = p.getInt("y").toFloat(); val w = p.getInt("w"); val h = p.getInt("h")
                 val kind = p.optString("kind")
-                val seen = kind == "card" || picture != null && edge(x, y, r, world.dp, picture.width, picture.height) { px, py -> picture.getPixel(px, py) }
-                boxes += Box(x, y, r, y + p.getInt("h"), kind, seen)
+                val shows = kind == "card" || picture != null && edge(x, y, x + w, world.dp, picture.width, picture.height) { px, py -> picture.getPixel(px, py) }
+                if (picture != null && wide(kind, w, h)) looks.saw(key(kind, x, w, h), shows)
+                boxes += Box(x, y, x + w, y + h, kind, shows, cutTop(p))
             }
             picture?.recycle()
-            // Nothing given (Kav not in front for a moment): keep what it knew.
-            if (picture != null) world.pieces(boxes, SystemClock.uptimeMillis())
+            if (picture != null) { unseen = false; world.pieces(boxes, SystemClock.uptimeMillis()) }
         }
     }
 
@@ -283,10 +388,13 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
         return true
     }
 
-    override fun onDraw(canvas: Canvas) {
-        if (world.width <= 0f || world.x.isNaN()) return
-        val now = SystemClock.uptimeMillis()
-        // Its pose: where its feet are and how it is turned, eased for a moment from the last one after a change of place.
+    // Its pose for this frame, worked out once by whichever of its two views draws first: where its feet are and how it
+    // is turned, eased for a moment from the last one after a change of place. On a card while the screen may move, the
+    // card's place is asked first: Kav has laid this frame out by now, so the bus is where the card is drawn.
+    private fun pose(now: Long) {
+        if (now == posedAt) return
+        posedAt = now
+        if (world.owner === this && world.on == On.LEDGE && following(now)) refresh(now)
         var fx = world.feetX(); var fy = world.feetY(); var a = world.turn()
         val t = (now - world.turnAt).toFloat() / World.TURN_MS
         if (t in 0f..1f) {
@@ -298,8 +406,25 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
             fy = world.fromY + (fy - world.fromY) * e
             a = world.fromAngle + d * e
         }
-        val up = world.lift(now)
-        shadow(canvas, now, fx, fy, a, up)
+        poseX = fx; poseY = fy; poseA = a; poseUp = world.lift(now)
+    }
+
+    // A part's view moved so its top left corner is at (x, y) on the screen, and the canvas made the screen's.
+    private fun place(v: View, canvas: Canvas, x: Float, y: Float) {
+        val tx = Math.round(x).toFloat(); val ty = Math.round(y).toFloat()
+        if (v.translationX != tx) v.translationX = tx
+        if (v.translationY != ty) v.translationY = ty
+        canvas.translate(-tx, -ty)
+    }
+
+    private fun drawBody(v: View, canvas: Canvas) {
+        if (world.width <= 0f || world.x.isNaN()) return
+        val now = SystemClock.uptimeMillis()
+        pose(now)
+        val fx = poseX; val fy = poseY; val a = poseA; val up = poseUp
+        place(v, canvas, fx - reach, fy - reach)
+        drawn = world.still(now)
+        drawnAt = now
 
         canvas.save()
         canvas.translate(fx, fy)
@@ -328,8 +453,15 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
         over(canvas, now, mx, my - 26 * u)
     }
 
+    private fun drawShade(v: View, canvas: Canvas) {
+        if (world.width <= 0f || world.x.isNaN()) return
+        val now = SystemClock.uptimeMillis()
+        pose(now)
+        shadow(v, canvas, now, poseX, poseY, poseA, poseUp)
+    }
+
     // Its shadow on what is under it, smaller and fainter the higher it is; none on an edge or the top.
-    private fun shadow(canvas: Canvas, now: Long, fx: Float, fy: Float, a: Float, up: Float) {
+    private fun shadow(v: View, canvas: Canvas, now: Long, fx: Float, fy: Float, a: Float, up: Float) {
         val ground: Float
         val x: Float
         when (world.on) {
@@ -341,6 +473,7 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
             }
             else -> return
         }
+        place(v, canvas, x - shadeW, ground - 12 * u)
         val height = max(0f, ground - fy) + up
         val k = 1f - min(0.7f, height / (120 * u))
         fill.color = alpha(look.ink, 0.16f * k)
@@ -580,5 +713,7 @@ private class Buddy(c: Context, val kav: Kav, val world: World, heightDp: Float)
 
     companion object {
         const val PICK_MS = 260L
+        // How long after a touch elsewhere the screen may still be moving under it (a fling).
+        const val FOLLOW_MS = 2_500L
     }
 }
