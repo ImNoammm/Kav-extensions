@@ -237,6 +237,7 @@ class World(private val random: Random = Random.Default) {
         // where it stands keeps it there; else it falls, as anything would with the page gone from under it.
         if (now - pageAt < PAGE_MS && pageCameAt == Long.MAX_VALUE && !alike(boxes, pageLeft)) pageCameAt = now
         val turning = now - pageAt < PAGE_MS && (pageCameAt == Long.MAX_VALUE || now - pageCameAt < CAME_MS)
+        val before = lastBoxes
         lastBoxes = boxes
         val was = ledge ?: return
         if (on != On.LEDGE) { ledge = null; return }
@@ -246,11 +247,17 @@ class World(private val random: Random = Random.Default) {
         // falls. Where its own piece is still there but no ledge under it (slid under a title, or under a button), it
         // falls too, rather than be moved to the next piece alike. A piece cut at its top has its top at the cut, not its
         // own: how far its bottom moved says if it is the one (a card coming in from above in a fast fling is not).
+        // In a fast fling a whole piece alike can also come nearer to where its own was than its own went: unless one
+        // stayed right there, its own is the one that went the way most of the others alike went.
         val wb = was.box
-        fun moved(b: Box) = if (b.cut) abs(b.b - wb!!.b) else abs(b.t - was.y)
-        val mine = if (turning || wb == null) null else boxes.filter {
-            it.kind == wb.kind && abs(it.l - wb.l) <= 3 * dp && abs(it.r - wb.r) <= 3 * dp && moved(it) <= height / 4
-        }.minByOrNull { moved(it) }
+        fun way(b: Box) = if (b.cut) b.b - wb!!.b else b.t - was.y
+        fun likeIt(b: Box) = b.kind == wb!!.kind && abs(b.l - wb.l) <= 3 * dp && abs(b.r - wb.r) <= 3 * dp
+        fun along(b: Box) = before.count { o ->
+            o !== wb && !o.cut && likeIt(o) && boxes.any { !it.cut && likeIt(it) && abs(it.t - o.t - way(b)) <= 2 * dp }
+        }
+        val near = if (turning || wb == null) emptyList() else boxes.filter { likeIt(it) && abs(way(it)) <= height / 4 }
+        val mine = if (near.any { abs(way(it)) < 1f }) near.minByOrNull { abs(way(it)) }
+            else near.maxWithOrNull(compareBy<Box> { along(it) }.thenBy { -abs(way(it)) })
         val same = if (turning || mine == null) here else ledges.firstOrNull { it.box === mine && x >= it.l && x <= it.r }
         if (same == null || same.y < ceiling + 2 * tall) { fall(now, startled = !turning); return }
         ledge = same
