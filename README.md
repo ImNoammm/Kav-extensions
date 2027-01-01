@@ -35,8 +35,16 @@ To add it by hand: in Kav open Settings, Extensions, Sources, the plus, and ente
 | Time split | A line under each search result: time on board, waiting and walking. |
 | Shimeji | A little bus that lives on Kav's screen: it walks along the bottom, climbs the sides, hangs from the top, and sits and walks on cards. It looks around, naps when left alone and hops when you tap it; pick it up and throw it, and it falls, bounces and lands. Drawn by the extension itself in Kav's colors. It keeps only the places of the screen's pieces, never the picture. |
 | Gravity | Shake the phone and Kav's screen comes loose: its buttons, rows and texts fall, bounce and slide as you tilt the phone, then fly back to their places after a few seconds, a tap or another shake. It uses Kav's screen picture, the same screen without its pieces, and the pieces' boxes, never what you type. |
+| Songs on the way | A trip as the songs you hear on it: how many each route takes, the way on the map colored song by song, and a small player during the trip with back, pause and next. It follows what plays in Vivi Music with no sign-in, or in Spotify or YouTube Music after you sign in to them. It plays nothing itself. |
 
-All five are Kotlin. Each one has settings, on its page in Settings, Extensions. Problems go to this repository's issues.
+All six are Kotlin. Each one has settings, on its page in Settings, Extensions. Problems go to this repository's issues.
+
+I tried Songs on the way with the real Vivi Music app. Spotify and YouTube Music I haven't tried yet with music playing on a
+real account, so please open an issue if something is wrong there. A sign-in stays locked on the phone and goes only to the
+service it belongs to. For Vivi Music and players like it, YouTube is asked how long the songs are, by their ids.
+
+How YouTube Music tells what plays I learned from [ytm-discord-rpc](https://github.com/PawiX25/ytm-discord-rpc) by PawiX25
+(MIT), and the sign-in on Google's own page from [Metrolist](https://github.com/MetrolistGroup/Metrolist) (GPL-3.0).
 
 ## Themes
 
@@ -68,6 +76,8 @@ the MIT license. Windows XP's pictures are cut from Windows XP's own Luna style,
 photograph by Charles O'Rear that Windows XP came with; both are Microsoft's. The fonts make the bundle about 1.1 MB
 larger; Tahoma and Scribble's handwriting are most of that.
 
+The banner Kav shows behind this source's page is Kav's own map of Tel Aviv: Protomaps, © OpenStreetMap contributors.
+
 ## For developers
 
 Each extension is a folder under `extensions/`: its `manifest.json` and its Kotlin under `src/`. They are built with
@@ -80,7 +90,7 @@ Raise `release` and `version` in the manifest of each extension that changed and
 attach it to a new release:
 
 ```
-kavx bundle . --name "Kav extensions" --icon .github/source-icon.png --out kav-extensions.kavb
+kavx bundle . --name "Kav extensions" --icon .github/source-icon.png --banner .github/banner.jpg --screenshots .github/screenshots --out kav-extensions.kavb
 kavx verify kav-extensions.kavb
 gh release create v2 kav-extensions.kavb
 ```

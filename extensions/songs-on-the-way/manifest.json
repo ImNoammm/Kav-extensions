@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "name": "songs-on-the-way",
+  "displayName": "Songs on the way",
+  "displayNameHe": "שירים בדרך",
+  "version": "1.0.0",
+  "release": 1,
+  "minKav": 57,
+  "api": 5,
+  "issues": "https://github.com/ImNoammm/kav-extensions/issues",
+  "description": "Your trip as the songs you hear on it: home is four songs away. Each song colors its part of the way on the map, and a small player comes along on the trip. It follows the music in your Spotify or YouTube Music, on any of your devices, or a player on this phone that lets Kav see what's playing, like Vivi Music; for that one it asks YouTube how long the songs are.",
+  "descriptionHe": "הנסיעה שלכם בשירים שתשמעו בה: הבית במרחק ארבעה שירים. כל שיר צובע את החלק שלו בדרך על המפה, ונגן קטן מלווה אתכם בנסיעה. התוסף עוקב אחרי המוזיקה בSpotify או בYouTube Music שלכם, בכל מכשיר, או בנגן בטלפון הזה שנותן לKav לראות מה מתנגן, כמו Vivi Music; במקרה הזה הוא שואל את YouTube מה אורך השירים.",
+  "native": { "dex": "classes.dex", "entry": "kav.kavapp.examples.songs.SongsOnTheWay" },
+  "adds": ["map", "location", "settings"],
+  "contributions": [
+    { "id": "line", "capability": "slot.results" },
+    { "id": "trip", "capability": "part.trip.summary" },
+    { "id": "player", "capability": "part.nav.banner" }
+  ],
+  "reasons": {
+    "slot.results": { "en": "How many songs each route takes", "he": "כמה שירים לוקח כל מסלול" },
+    "parts": { "en": "The trip's songs on its page, and a small player on the way", "he": "השירים של הנסיעה בעמוד שלה, ונגן קטן בדרך" },
+    "map": { "en": "Colors the way song by song", "he": "צובע את הדרך שיר אחרי שיר" },
+    "location": { "en": "Only during a trip, to know where on the way you are; it stays on your phone", "he": "רק בזמן נסיעה, כדי לדעת איפה אתם בדרך; המיקום נשאר בטלפון" },
+    "settings": { "en": "Signing in to Spotify or YouTube Music, on Spotify's or Google's own page. The sign-in stays locked on this phone", "he": "כניסה לSpotify או לYouTube Music, בעמוד של Spotify או של Google עצמן. הכניסה נשארת נעולה בטלפון הזה" }
+  }
+}
